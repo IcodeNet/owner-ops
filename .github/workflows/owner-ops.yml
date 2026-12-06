@@ -1,0 +1,136 @@
+name: owner-ops
+
+# Destructive operations an agent may request but only the owner approves. This file lives in the public repository
+# IcodeNet/owner-ops as .github/workflows/owner-ops.yml (see README.md next to this copy). The "run" job waits in the
+# protected "owner-ops" environment until a required reviewer (the owner) approves it; only then does it see the
+# OWNER_OPS_TOKEN environment secret. The "check" job runs first and stops the run if the request is malformed or the
+# environment has no required reviewer, so nothing can run with the token unapproved.
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: "Operation"
+        required: true
+        type: choice
+        options:
+          - delete-branches
+      repo:
+        description: "Repository, as IcodeNet/<name>"
+        required: true
+        type: string
+      branches:
+        description: "Branch names, separated by spaces (at most 10)"
+        required: true
+        type: string
+      reason:
+        description: "Why (shown to the approver)"
+        required: true
+        type: string
+
+# The run name is what the approver sees on the approval screen: operation, targets and reason.
+run-name: "${{ inputs.operation }} in ${{ inputs.repo }}: ${{ inputs.branches }} (${{ inputs.reason }})"
+
+permissions:
+  contents: read
+
+# One group per run: requests never cancel each other while they wait for approval.
+concurrency:
+  group: owner-ops-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check the request
+        env:
+          REPO: ${{ inputs.repo }}
+          BRANCHES: ${{ inputs.branches }}
+          REASON: ${{ inputs.reason }}
+          OP: ${{ inputs.operation }}
+        run: |
+          set -euo pipefail
+          set -f
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$REPO" =~ ^IcodeNet/[A-Za-z0-9._-]+$ ]] || fail "Repository must be IcodeNet/<name>"
+          [[ "${REPO#IcodeNet/}" =~ ^\.+$ ]] && fail "Repository name not allowed"
+          [ ${#BRANCHES} -le 500 ] || fail "Branch list too long"
+          [ ${#REASON} -le 200 ] || fail "Reason too long (200 characters at most)"
+          count=0
+          for b in $BRANCHES; do
+            count=$((count + 1))
+            # Plain branch-name characters only: no %, #, | or spaces that would change the API path or the summary table.
+            [[ "$b" =~ ^[A-Za-z0-9._/-]+$ ]] || fail "Branch name not allowed: $b"
+            git check-ref-format "refs/heads/$b" || fail "Branch name not allowed: $b"
+            case "$b" in
+              main|master|develop|gh-pages|release/*|hotfix/*|v[0-9]*) fail "Refusing to delete $b" ;;
+            esac
+          done
+          [ "$count" -ge 1 ] || fail "No branches given"
+          [ "$count" -le 10 ] || fail "At most 10 branches per run"
+          {
+            echo "### Request: $OP in $REPO"
+            echo "Branches: $BRANCHES"
+            echo
+            echo "Reason: $REASON"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check that the owner-ops environment requires a reviewer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          n=$(gh api "repos/$GITHUB_REPOSITORY/environments/owner-ops" \
+            --jq '[.protection_rules[]? | select(.type == "required_reviewers" and ((.reviewers // []) | length) > 0)] | length')
+          [ "$n" -gt 0 ] || { echo "::error::The owner-ops environment has no required reviewer; refusing to run"; exit 1; }
+
+  run:
+    needs: check
+    runs-on: ubuntu-latest
+    environment: owner-ops
+    timeout-minutes: 10
+    steps:
+      - name: Delete the branches
+        if: inputs.operation == 'delete-branches'
+        env:
+          GH_TOKEN: ${{ secrets.OWNER_OPS_TOKEN }}
+          REPO: ${{ inputs.repo }}
+          BRANCHES: ${{ inputs.branches }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          set -euo pipefail
+          set -f
+          [ -n "$GH_TOKEN" ] || { echo "::error::OWNER_OPS_TOKEN is not set on the owner-ops environment"; exit 1; }
+          default=$(gh api "repos/$REPO" --jq .default_branch)
+          {
+            echo "### delete-branches in $REPO"
+            echo "Reason: $REASON"
+            echo
+            echo "| Branch | Last observed head | Result |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          row() { echo "| $1 | $2 | $3 |" >> "$GITHUB_STEP_SUMMARY"; }
+          status=0
+          for b in $BRANCHES; do
+            if [ "$b" = "$default" ]; then row "$b" "" "refused: default branch"; status=1; continue; fi
+            if ! info=$(gh api "repos/$REPO/branches/$b" --jq '[.name, .commit.sha, .protected] | @tsv' 2>err.txt); then
+              if grep -q "HTTP 404" err.txt; then row "$b" "" "not found"; else row "$b" "" "lookup failed: $(head -c 120 err.txt)"; status=1; fi
+              continue
+            fi
+            IFS=$'\t' read -r name sha protected <<< "$info"
+            if [ "$name" != "$b" ]; then row "$b" "" "refused: name does not match the branch GitHub returns"; status=1; continue; fi
+            if [ "$protected" = "true" ]; then row "$b" "$sha" "refused: protected branch"; status=1; continue; fi
+            if gh api -X DELETE "repos/$REPO/git/refs/heads/$b" >/dev/null; then
+              row "$b" "$sha" "deleted"
+            else
+              row "$b" "$sha" "failed"; status=1
+            fi
+          done
+          echo >> "$GITHUB_STEP_SUMMARY"
+          echo "Restore a branch: \`gh api repos/$REPO/git/refs -f ref=refs/heads/<branch> -f sha=<head>\` (restores the last observed head; a push made between the lookup and the deletion is not in it)." >> "$GITHUB_STEP_SUMMARY"
+          exit $status
