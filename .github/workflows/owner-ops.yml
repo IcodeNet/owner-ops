@@ -64,6 +64,8 @@ jobs:
           count=0
           for b in $BRANCHES; do
             count=$((count + 1))
+            # Plain branch-name characters only: no %, #, | or spaces that would change the API path or the summary table.
+            [[ "$b" =~ ^[A-Za-z0-9._/-]+$ ]] || fail "Branch name not allowed: $b"
             git check-ref-format "refs/heads/$b" || fail "Branch name not allowed: $b"
             case "$b" in
               main|master|develop|gh-pages|release/*|hotfix/*|v[0-9]*) fail "Refusing to delete $b" ;;
@@ -109,7 +111,7 @@ jobs:
             echo "### delete-branches in $REPO"
             echo "Reason: $REASON"
             echo
-            echo "| Branch | Head before deletion | Result |"
+            echo "| Branch | Last observed head | Result |"
             echo "|---|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
           row() { echo "| $1 | $2 | $3 |" >> "$GITHUB_STEP_SUMMARY"; }
@@ -130,5 +132,5 @@ jobs:
             fi
           done
           echo >> "$GITHUB_STEP_SUMMARY"
-          echo "Restore a branch: \`gh api repos/$REPO/git/refs -f ref=refs/heads/<branch> -f sha=<head>\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Restore a branch: \`gh api repos/$REPO/git/refs -f ref=refs/heads/<branch> -f sha=<head>\` (restores the last observed head; a push made between the lookup and the deletion is not in it)." >> "$GITHUB_STEP_SUMMARY"
           exit $status
