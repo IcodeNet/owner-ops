@@ -4,4 +4,4 @@ Owner-approved operations for iCode agents. An agent requests a destructive oper
 
 This repository holds no secrets: the token is an environment secret. Run names, inputs and summaries are public, so requests name only the repository and branches, and reasons stay free of private details.
 
-Setup, usage and rules: `docs/owner-ops/README.md` in the iCode head office (IcodeNet/icode-hq). Changes to the workflow are reviewed by PR and approved by the owner.
+How it works, step by step: [docs/how-it-works.md](docs/how-it-works.md). Changes to the workflow are reviewed by pull request and agreed by the owner.
