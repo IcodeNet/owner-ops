@@ -15,7 +15,7 @@ owner-ops lets AI agents carry out a small set of destructive GitHub operations,
 1. **An agent asks.** It starts the workflow with the operation, the repository, the branches (at most 10) and a short reason.
 2. **The request is checked, without the token.** The first job, `check`, refuses the run if:
    - a branch name is not a plain branch name (letters, digits, `.`, `_`, `/` and `-` only, and a valid git ref);
-   - a branch is `main`, `master`, `develop`, `gh-pages`, `release/*`, `hotfix/*` or a version name such as `v1.2`;
+   - a branch is `main`, `master`, `develop`, `gh-pages`, `release/*`, `hotfix/*` or any name that starts with `v` and a digit (such as `v1.2`);
    - the repository is outside the account, or the list or reason is too long;
    - the `owner-ops` environment has no required reviewer.
 3. **GitHub waits for the owner.** The second job, `run`, waits in the protected environment. The run's title shows the operation, the repository, the branches and the reason. The owner opens the run (or the notification on their phone) and chooses **Review deployments → Approve and deploy**, or rejects it.
